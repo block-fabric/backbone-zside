@@ -1,8 +1,8 @@
 # backbone-zside
 
 Drop-in replacement client for **zSide (eCash slot 98)**: consensus-, P2P-, mainchain- and
-RPC-compatible with iwakura-rein/thunder-orchard b225827 (v0.18.1 consensus, MIT), the node
-eCash betanet runs. C++20 on the shared engine `core/` (= `../backbone-core`); the Orchard
+RPC-compatible with iwakura-rein/thunder-orchard **v0.19.3** (61181fe, MIT), zSide on eCash
+**mainnet** (the default network; `--network betanet`, retired, keeps b225827's v0.18.1 rules). C++20 on the shared engine `core/` (= `../backbone-core`); the Orchard
 cryptography (halo2 proofs, RedPallas signatures, the note commitment tree, keys and note
 encryption) is the **reference `orchard` 0.14.0 / `halo2_proofs` 0.3.2 crates** — the exact
 versions thunder-orchard links — behind a small C ABI (`rust/zside_orchard_ffi`). See
@@ -43,7 +43,7 @@ build-app/chains/zside/zside-app
 
 `rust/zside_orchard_ffi/Cargo.lock` pins every crate to the version in thunder-orchard's own
 Cargo.lock (orchard 0.14.0, halo2_proofs 0.3.2, halo2_gadgets 0.5.0, incrementalmerkletree
-0.8.2, reddsa 0.5.1, pasta_curves 0.5.1, zcash_note_encryption 0.4.1, zip32 0.2.0, ...), with
+0.8.2, reddsa 0.5.1, pasta_curves 0.5.1, zcash_note_encryption 0.4.2, zip32 0.2.0, ...), with
 crates.io sha256 checksums. `rust/fetch-vendor.sh` vendors them (`cargo vendor --locked`) and
 checks the whole tree against `rust/VENDOR.sha256`; the build is `--locked --offline` from
 that tree. The vendored sources (58 MB) are not committed.

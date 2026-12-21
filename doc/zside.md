@@ -1,11 +1,11 @@
 # zSide (eCash slot 98): drop-in client
 
 `thunder-orchard` (this repository) replaces iwakura-rein/thunder-orchard's
-`thunder_orchard_app` on eCash betanet. Consensus, P2P, mainchain link, CLI flags and JSON-RPC
-follow **thunder-orchard master b225827** (= v0.18.1 consensus + anchor-from-JSON RPC + MIT
-licence), the rules every betanet zSide block was made under (v0.18.0–0.18.1 share them; the
-M1 hash_id_2 names v0.15.0, which has no betanet network and other hashes — informational
-only).
+`thunder_orchard_app`. Since 0.2.0 it follows **thunder-orchard v0.19.3** (61181fe), zSide on
+**eCash mainnet**, the default network (section "Mainnet (v0.19.3)" below). Betanet, retired,
+stays available as `--network betanet` under **b225827**'s rules (= v0.18.1 consensus +
+anchor-from-JSON RPC + MIT licence), the rules every betanet zSide block was made under; the
+betanet sections below describe that line.
 
 **Cryptography is the reference crate.** Orchard point decoding, `Action::from_parts`,
 `Bundle::try_from_parts(.., ProofSizeEnforcement::Strict)`, binding and spend-authorization
@@ -18,7 +18,70 @@ C++ port of halo2/Orchard is impractical and would be the riskiest part to get b
 byte formats (bincode wire form, borsh hashing form, txid, merkle trees) and the whole state
 machine, node, wallet and RPC are C++.
 
-## Status
+## Mainnet (v0.19.3)
+
+thunder-orchard v0.19.x is thunder-rust 0.19's rules with Orchard unchanged. Ours runs them as
+`Rules::V0_19` on every network but betanet, unconditionally as upstream (`--bt-consensus`
+overrides, for tests); the transparent-side code is backbone-thunder's thunder-rust 0.19 port
+(76f2e34 .. 070dc35), merged into the zSide files.
+
+* **Params**: magic `8d 19 28 05` (the "ZSIDE" prefix, network byte 0b0101), port 4098, seeds
+  `seed.ecash.drivecha.in`, `seed.ecash.eu.com`, `seed.ecash.ninja`; heartbeat 0.19.3; a peer
+  below 0.19.0 is disconnected (19297c1) and redialed after 10 minutes.
+* **Consensus**: merkle root commits to the transparent authorizations (c607898); coinbase
+  maturity 50 sidechain blocks, deposit maturity 50 mainchain blocks (b44c853); the block order
+  2WPD, transactions, header, bundle construction; a bundle not submitted within 4 blocks is
+  dropped; outputs of failed or dropped bundles are recreated at `UnsuccessfulWithdrawal`
+  outpoints and withdrawal outputs are spendable; bundle outputs in fee-density order (ee7c755);
+  the disconnected block's 2WPD window is (parent.prev_main, tip.prev_main] (c53f8fd).
+  Orchard: value balance in the fee, frontier/historical root recorded per block hash and
+  restored on disconnect, as before. Crates: orchard 0.14.0, halo2_proofs 0.3.2,
+  zcash_note_encryption 0.4.2 (their Cargo.lock).
+* **RPC/CLI**: `create_transparent_transfer_many`, `get_wallet_orchard_notes`,
+  `get_wallet_orchard_notes_unconfirmed` (+ CLI subcommands); header `roots` as display strings;
+  `openapi_schema` = their v0.19.3 reply byte for byte (47 methods).
+* **Mainchain**: `https://` URLs with TLS and the URL path kept. `--mainchain-grpc-ca-cert`:
+  **ours trusts only that CA**; theirs (79d1d02) adds it to the webpki roots. Their documented
+  use, a mainchain node with a private CA, works the same; ours refuses a public certificate
+  when a CA file is given, so a public CA cannot impersonate a node pinned to a private one. An
+  unreadable CA file is an error. Without a CA file, the system's roots (on Windows there are
+  none: give a CA file for an https enforcer).
+* **Wallet**: 7ce5acd (notes past the anchor skipped) was already in; coins immature for the
+  next block are not selected.
+* **Datadir**: records its network and rules and refuses another's (a betanet datadir is not
+  reused for mainnet).
+
+Evidence (2026-12-21):
+
+* `tests/test_zside_v019.cpp`, 16 cases (rules, codecs, a real shield bundle connected and
+  disconnected under v0.19, params, RPC forms, the 2WPD window through the node); with the
+  betanet replay and core cases, `bt_tests` passes in full.
+* `tests/regtest/zside_v019_regtest.py full` (their v0.19.3 built in `ext/thunder-orchard-0193`,
+  ecashd + electrs + enforcer 17eb2ce, local only): 99 blocks mined alternately by each node,
+  **2,684 reply comparisons, 0 differences** apart from `openapi_schema` (then still a
+  placeholder; now their reply, checked byte-identical). Covered: immature deposit refused by
+  both, deposits matured after 50 mainchain blocks, transfers and transfer_many both ways (the
+  duplicate-key error identical to the byte), shields, shielded transfers both ways, unshields,
+  our Orchard tx mined in their block and theirs in ours, a withdrawal bundle Confirmed after 8
+  blocks (CTIP 2.4998 ECX), coinbase outputs spent after 50 blocks, a fresh node of each syncing
+  all 99 blocks from the other (identical), our node with their mnemonic: same 12 transparent and
+  8 shielded addresses, same `get_wallet_orchard_notes(_unconfirmed)` and balance.
+* Live mainnet (read-only, fresh datadir, no wallet, this PC's Backbone gRPC): synced to height
+  633 in about 2 minutes from the public peer 89.167.45.85, then followed new blocks; each tip
+  was BMM-included in the current eCash tip block (987,880 .. 987,882).
+* Windows (mingw, cross-built) run on Windows 11 through WSL interop: the CLI answered by the
+  node, then a fresh read-only mainnet sync to height 637 (`638e37c4…`, BMM-included in eCash
+  987,886) in about 6 minutes, most of it the eCash header phase through the Windows-to-WSL
+  loopback. This found and fixed (core 4125bab) Winsock being started only with the QUIC
+  endpoint: before, the Windows CLI could reach no node at all. Core's POSIX-only
+  `tests/test_grpc.cpp` does not build for Windows: the Windows packages build the two programs
+  only.
+
+Their bugs seen (not ours): v0.19.3 exits at startup when its wallet has no seed ("Wallet task
+error: wallet does not have a seed"); the harness gives fresh nodes a mnemonic. Two of the
+three seeds accepted QUIC but sent nothing (idle timeouts), as on betanet.
+
+## Status (betanet, b225827)
 
 | Milestone | State | Evidence |
 |---|---|---|
@@ -67,10 +130,10 @@ them (it mines with ecashd and restarts services when needed).
 ## Drop-in surface
 
 * **CLI** (app/cli.rs): `--add-peer`, `-d/--datadir` (default `<data_dir>/thunder-orchard`),
-  `--headless` (accepted), `--log-dir` (`<datadir>/logs/v0.18.1`), `--log-level`,
+  `--headless` (accepted), `--log-dir` (`<datadir>/logs/v0.19.3`), `--log-level`,
   `--log-level-file`, `--mainchain-grpc-url` (`http://localhost:50051`; https accepted),
   `--mnemonic-seed-phrase-path`, `-n/--net-addr` (`0.0.0.0:4098`), `--network`
-  (betanet|forknet|regtest|signet), `--network-magic`, `-p/--private-rpc-addr`,
+  (mainnet|forknet|regtest|signet|betanet, default mainnet), `--network-magic`, `-p/--private-rpc-addr`,
   `-r/--rpc-addr` (both `127.0.0.1:6098`), `--server-name`, `--wallet-dir`. Ours start with
   `--bt-` (`--bt-no-seeds`, `--bt-no-p2p`, `--bt-rpc-allowed-origin/-host`,
   `--bt-rpc-allow-external`, `--bt-wallet-derivation v0.18.1|v0.18.0`).
@@ -169,5 +232,5 @@ as ours does.
 
 ## Remaining
 
-Windows build of the Rust FFI (mingw target wired in CMake, not built); equal-height side
-forks; `invalidate_block` interplay with their node; a weeks-long betanet shadow.
+A drop/recreate of a withdrawal bundle on regtest (the enforcer submitted every bundle; the
+unit tests cover it); equal-height side forks; `invalidate_block` interplay with their node; a weeks-long betanet shadow.
