@@ -43,6 +43,11 @@ def b_confirmed(run, method, params):
 def on_signal(msg, run):
     """SIGNAL zsent <A's shielded address>: B got the private payment; it pays A's shielded address back, with a memo."""
     words = msg.split()
+    if words[0] == "deposit-credited":
+        # v0.19: the deposit matures after 50 eCash blocks; mined at once (the miner thread keeps making side blocks)
+        run.main.generate(52)
+        print("  52 eCash blocks mined: the deposit matures", flush=True)
+        return []
     if words[0] != "zsent":
         return []
     to = words[1]

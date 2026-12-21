@@ -15,7 +15,7 @@ the pack, security, tests) is [core/doc/app.md](../core/doc/app.md). This page i
 ```
 cmake -S . -B build-app -DBT_BUILD_APP=ON -DBT_KIT_DIR=<sidechain-template repo>   # GTK 3 + WebKitGTK 4.1, npm
 cmake --build build-app -j4
-build-app/chains/zside/zside-app                  # betanet, the enforcer at http://localhost:50051
+build-app/chains/zside/zside-app                  # mainnet, the enforcer (or backboned -grpc) at http://localhost:50051
 build-app/chains/zside/zside-app --network regtest --mainchain-grpc-url http://127.0.0.1:50051
 cmake --build build-app --target zside-app-pack   # build-app/pack/zside: the pack for the unified wallet
 ```
@@ -140,7 +140,9 @@ ones too) to a reader of both accounts. The tests check this file equals what th
   B pays 0.4 ECX back to A's shielded address with a memo of its own (A's activity and Memos show it), 1.5 ECX
   unshielded, the withdrawal paid on eCash; the phrase shown and saved (0600); then A's LayerTwo replies
   byte-identical without and with the app layer (57 reads, the last 12 blocks in both verbosities). Screenshots of every
-  page, dark and light. Last run: 18 checks passed, 57/57 replies byte-identical.
+  page, dark and light. Under the v0.19 rules (regtest's, as mainnet's) the deposit matures after 50 eCash blocks: the
+  page waits for them and the runner mines them. Last run (2026-12-21, zSide 1.1.0): 18 checks passed, 57/57 replies
+  byte-identical.
 
 ```
 python3 tests/e2e/run_app.py --bin build-app/chains/zside --backboned <backboned> --tmp <dir> --shots <dir> --base-port 49870

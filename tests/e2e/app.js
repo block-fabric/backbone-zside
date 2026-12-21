@@ -45,6 +45,12 @@
     await check('the deposit is in the activity', !!deposited && deposited.amount === 10 * ecx, JSON.stringify(deposited));
     const q1 = (await host('test.confirmed')).find((q) => q.kind === 'node:deposit');
     await check('the deposit was asked with its amount and a bare address', !!q1 && q1.rows.some((r) => r.label === 'Amount' && r.value === '10.00000000 ECX') && !q1.rows.some((r) => /^s98_/.test(r.value)));
+    // v0.19 (mainnet's rules, also regtest's): a deposit is spendable once 50 eCash blocks are over the one that brought
+    // it; the runner mines them, the page waits for the side chain to follow eCash past them.
+    const followed = async () => (await overview()).mainchain.tipheight;
+    const depositMain = await followed();
+    await log('SIGNAL deposit-credited');
+    await waitFor('the deposit mature (50 eCash blocks)', async () => (await followed()) >= depositMain + 51, 300000);
 
     // ---- send to the other zSide node, in public (its transparent address)
     await go('send');

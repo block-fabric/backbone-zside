@@ -1,7 +1,7 @@
 # zSide (eCash slot 98): drop-in client
 
 `thunder-orchard` (this repository) replaces iwakura-rein/thunder-orchard's
-`thunder_orchard_app`. Since 0.2.0 it follows **thunder-orchard v0.19.3** (61181fe), zSide on
+`thunder_orchard_app`. Since 1.1.0 it follows **thunder-orchard v0.19.3** (61181fe), zSide on
 **eCash mainnet**, the default network (section "Mainnet (v0.19.3)" below). Betanet, retired,
 stays available as `--network betanet` under **b225827**'s rules (= v0.18.1 consensus +
 anchor-from-JSON RPC + MIT licence), the rules every betanet zSide block was made under; the
@@ -66,6 +66,9 @@ Evidence (2026-12-21):
   blocks (CTIP 2.4998 ECX), coinbase outputs spent after 50 blocks, a fresh node of each syncing
   all 99 blocks from the other (identical), our node with their mnemonic: same 12 transparent and
   8 shielded addresses, same `get_wallet_orchard_notes(_unconfirmed)` and balance.
+* On the published line with the app (zSide 1.1.0): the interop again, 99 blocks, **2,685 comparisons, 0
+  differences** (`openapi_schema` included); the app's e2e (`tests/e2e/run_app.py`) 18 checks passed, 57/57 replies
+  byte-identical; a fresh mainnet sync to height 641 (`ae22331e…`, BMM-included in eCash 987,890).
 * Live mainnet (read-only, fresh datadir, no wallet, this PC's Backbone gRPC): synced to height
   633 in about 2 minutes from the public peer 89.167.45.85, then followed new blocks; each tip
   was BMM-included in the current eCash tip block (987,880 .. 987,882).
