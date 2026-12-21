@@ -12,7 +12,11 @@
 
 namespace zside::net {
 
-enum class Network : uint8_t { Betanet, Forknet, Regtest, Signet };
+/** LayerTwo's networks: Betanet (v0.18.x, eCash betanet, retired), Mainnet (v0.19.0+, eCash mainnet, the default; v0.19
+ *  has no Betanet). */
+enum class Network : uint8_t { Betanet, Forknet, Regtest, Signet, Mainnet };
+const char* network_name(Network n);
+
 
 /** message.rs:19-37: "ZSIDE" Baudot prefix 8d 19 28, low bits of byte 4 = network (betanet 04). */
 std::array<uint8_t, 4> magic_bytes(Network n);
@@ -23,6 +27,18 @@ constexpr uint16_t DEFAULT_RPC_PORT = 6098;
 struct Version {
     uint64_t major = 0, minor = 18, patch = 1;
 };
+/** The thunder-orchard release whose rules and P2P version a network runs here: 0.18.1 on betanet (b225827), 0.19.3
+ *  (61181fe) on every other network, as upstream (v0.19 applies its rules on all its networks). */
+inline Version network_version(Network n) { return n == Network::Betanet ? Version{0, 18, 1} : Version{0, 19, 3}; }
+/** v0.19.3 lib/net/peer/mod.rs MIN_PEER_VERSION (82f1943): a peer whose heartbeat says it is older is closed, not
+ *  followed (0.19.0 changed consensus). Not on betanet, whose nodes are all 0.18.x. */
+constexpr Version MIN_PEER_VERSION{0, 19, 0};
+inline bool version_less(const Version& a, const Version& b)
+{
+    if (a.major != b.major) return a.major < b.major;
+    if (a.minor != b.minor) return a.minor < b.minor;
+    return a.patch < b.patch;
+}
 
 struct Tip {
     Hash32 block_hash;

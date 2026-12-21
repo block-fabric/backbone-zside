@@ -23,6 +23,8 @@ static int64_t now_s()
 
 static constexpr uint8_t T_PEERS = 80;         // known peers (host:port)
 static constexpr uint8_t T_MAIN_STAGE = 81;    // ancestor sync staging (height BE -> info)
+static constexpr uint8_t T_NETWORK = 86;       // the network name of the data folder's chain
+static constexpr uint8_t T_RULES = 87;         // the consensus rules it was synced under (Rules)
 
 Node::Node(NodeConfig cfg) : cfg_(std::move(cfg)) {}
 
@@ -34,8 +36,31 @@ bool Node::start(std::string& err)
         err = "cannot create " + cfg_.datadir;
         return false;
     }
+    state_.rules = cfg_.effective_rules();
     try {
         store_ = bt::kv::open_sqlite(cfg_.datadir + "/backbone-zside.sqlite");
+        // One network per data folder: a folder that has a chain of another network is refused, not mixed. A chain
+        // synced before this mark existed is betanet's (the only network this node had then).
+        {
+            Txn t(*store_);
+            const std::string net = net::network_name(cfg_.network);
+            auto mark = t.get(T_NETWORK, Bytes{});
+            std::string have = mark ? std::string(mark->begin(), mark->end())
+                                    : (state_.tip(t) && cfg_.network != net::Network::Betanet ? std::string("pre-mainnet (betanet)") : std::string());
+            if (!have.empty() && have != net) {
+                err = cfg_.datadir + " holds zSide " + have + " data; this node runs " + net + ": choose another --datadir";
+                return false;
+            }
+            const uint8_t r = uint8_t(state_.rules);
+            auto rmark = t.get(T_RULES, Bytes{});
+            if (rmark && (rmark->size() != 1 || (*rmark)[0] != r)) {
+                err = cfg_.datadir + " was synced under other consensus rules (--bt-consensus): choose another --datadir";
+                return false;
+            }
+            if (!mark) t.put(T_NETWORK, Bytes{}, Bytes(net.begin(), net.end()));
+            if (!rmark) t.put(T_RULES, Bytes{}, Bytes{r});
+            t.commit();
+        }
         if (cfg_.rebuild_side_tips) {
             Txn t(*store_);
             side_tips_.clear(t);
@@ -76,7 +101,7 @@ bool Node::start(std::string& err)
             auto it = peers_.find(c);
             if (it != peers_.end()) {
                 LOG_INFO("peer %s disconnected: %s", it->second.addr.to_string().c_str(), why.c_str());
-                if (!it->second.dial.empty()) dial_targets_[it->second.dial] = now_s() + 10;
+                if (!it->second.dial.empty()) dial_targets_[it->second.dial] = now_s() + (it->second.incompatible ? 600 : 10);
                 peers_.erase(it);
             }
         };
@@ -90,6 +115,9 @@ bool Node::start(std::string& err)
             // lib/net/mod.rs:167-178, plus (ours) seed.beta.ecash.eu.com: on 2026-10-22 the only one of
             // the three that served zSide blocks; theirs list only the first two
             for (const char* s : {"seed.beta.ecash.drivecha.in", "seed.beta.ecash.ninja", "seed.beta.ecash.eu.com"})
+                dial_targets_[std::string(s) + ":" + std::to_string(net::DEFAULT_PORT)] = 0;
+        if (cfg_.use_seeds && cfg_.network == net::Network::Mainnet) // v0.19.0 lib/net/mod.rs MAINNET_SEED_PEER_ADDRS
+            for (const char* s : {"seed.ecash.drivecha.in", "seed.ecash.eu.com", "seed.ecash.ninja"})
                 dial_targets_[std::string(s) + ":" + std::to_string(net::DEFAULT_PORT)] = 0;
         for (auto& p : cfg_.add_peers)
             if (bt::split_hostport(p, net::DEFAULT_PORT)) dial_targets_[p] = 0;
@@ -245,6 +273,25 @@ uint64_t Node::sidechain_wealth()
     Txn t(*store_);
     return state_.sidechain_wealth(t);
 }
+uint32_t Node::main_tip_height(const Txn& t) const
+{
+    // node/mod.rs (v0.19): archive.get_main_height(side_tips.get_mainchain_tip())
+    auto mt = side_tips_.mainchain_tip(t);
+    if (!mt) return 0;
+    auto mh = archive_.main_header(t, *mt);
+    if (!mh) throw StateError("NoMainHeaderInfo");
+    return mh->height;
+}
+
+bool Node::spendable_next_block(const OutPoint& op)
+{
+    std::lock_guard<std::recursive_mutex> l(mu_);
+    Txn t(*store_);
+    // rpc_server.rs (v0.19): spend height = tip + 1, main height = the mainchain tip's (0 if none)
+    auto h = state_.height(t);
+    return state_.input_mature(t, op, h ? *h + 1 : 0, main_tip_height(t));
+}
+
 bt::utreexo::MemForest Node::tip_accumulator()
 {
     std::lock_guard<std::recursive_mutex> l(mu_);
@@ -334,7 +381,7 @@ std::pair<std::vector<std::pair<AuthorizedTransaction, std::vector<Output>>>, ui
     Txn t(*store_);
     std::vector<std::pair<AuthorizedTransaction, std::vector<Output>>> r;
     uint64_t fee = 0;
-    std::set<std::array<uint8_t, 37>> spent;
+    std::set<std::array<uint8_t, 41>> spent;
     std::set<Hash32> nfs;
     auto tip_acc = state_.accumulator(t);
     std::vector<AuthorizedTransaction> take;
@@ -358,7 +405,7 @@ std::pair<std::vector<std::pair<AuthorizedTransaction, std::vector<Output>>>, ui
         }
         uint64_t f;
         try {
-            f = state_.validate_transaction(t, tx);
+            f = state_.validate_transaction(t, tx, main_tip_height(t));
             // Hardening: a stale utreexo proof would make the whole template invalid.
             std::vector<bt::utreexo::NodeHash> spent;
             for (auto& [op, uh] : tx.transaction.inputs) spent.push_back(bt::utreexo::NodeHash::some(uh));
@@ -390,7 +437,7 @@ void Node::submit_transaction(AuthorizedTransaction& tx)
         auto p = acc.prove(targets);
         if (!p) throw StateError("Utreexo: cannot prove inputs");
         tx.transaction.proof = *p;
-        state_.validate_transaction(t, tx);
+        state_.validate_transaction(t, tx, main_tip_height(t));
         // Policy (kept): their validate_transaction does not look at chain nullifiers.
         if (tx.transaction.orchard_bundle)
             for (auto& a : tx.transaction.orchard_bundle->actions)
@@ -445,8 +492,12 @@ bool Node::request_mainchain_ancestor_infos(const Hash32& main)
     Hash32 cur = main;
     uint64_t staged = 0;
     std::optional<uint32_t> lowest;
+    bool first_batch = true;
     for (;;) {
         if (!running_) return false;
+        if (!first_batch && cfg_.mainchain_sync_pause_ms)
+            for (unsigned w = 0; w < cfg_.mainchain_sync_pause_ms && running_; w += 50) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        first_batch = false;
         auto r = enforcer_->get_block_infos(cur, 999);
         if (!bt::enforcer::ok(r)) {
             LOG_WARN("GetBlockInfo %s: %s", bt::hex_encode_rev(cur.span()).c_str(), bt::enforcer::err(r).what().c_str());
@@ -537,7 +588,7 @@ void Node::mainchain_loop()
                 if (request_mainchain_ancestor_infos(mt) && sync_to_mainchain_tip(mt)) last_tip = mt;
             }
         }
-        for (int i = 0; i < 20 && running_; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        for (unsigned i = 0; i < cfg_.mainchain_poll_ms / 100 && running_; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 }
 
@@ -621,6 +672,15 @@ bool Node::catch_up_mainchain()
     return request_mainchain_ancestor_infos(mt) && sync_to_mainchain_tip(mt);
 }
 
+void Node::receive_block(const Header& h, const Body& b)
+{
+    std::lock_guard<std::recursive_mutex> l(mu_);
+    Txn t(*store_);
+    if (!archive_.header(t, h.hash())) archive_.put_header(t, h);
+    if (!archive_.body(t, h.hash())) put_body_(t, h.hash(), b);
+    t.commit();
+}
+
 void Node::put_body_(Txn& t, const Hash32& h, const Body& b)
 {
     archive_.put_body(t, h, b);
@@ -651,9 +711,27 @@ std::vector<Hash32> Node::main_ancestors(const Txn& t, const Hash32& from, const
 void Node::connect_tip_(Txn& t, const Header& h, const Body& b, const TwoWayPegData& d)
 {
     Hash32 bh = h.hash();
-    auto pre = state_.prevalidate(t, h, b);
-    state_.connect_prevalidated(t, h, b, pre);
-    state_.connect_2wpd(t, d);
+    if (state_.v019()) {
+        // net_task.rs connect_tip_ (v0.19): the 2WPD before the block's transactions, so that they can spend recreated
+        // outputs; then the transactions, the header, and the withdrawal bundle built after them
+        auto main_height = [&](const Hash32& m) {
+            auto mh = archive_.main_header(t, m);
+            if (!mh) throw StateError("NoMainHeaderInfo " + bt::hex_encode_rev(m.span()));
+            return mh->height;
+        };
+        std::vector<uint32_t> heights;
+        for (auto& [mh, _] : d.block_info) heights.push_back(main_height(mh));
+        const uint32_t prev_main_height = main_height(h.prev_main_hash);
+        state_.connect_2wpd(t, d, heights);
+        auto pre = state_.prevalidate(t, h, b, prev_main_height, State::CheckOpts{});
+        state_.connect_prevalidated(t, h, b, pre);
+        state_.connect_header(t, h);
+        state_.maybe_create_withdrawal_bundle(t);
+    } else {
+        auto pre = state_.prevalidate(t, h, b);
+        state_.connect_prevalidated(t, h, b, pre);
+        state_.connect_2wpd(t, d);
+    }
     auto acc = state_.accumulator(t);
     archive_.put_header(t, h);
     put_body_(t, bh, b);
@@ -662,29 +740,23 @@ void Node::connect_tip_(Txn& t, const Header& h, const Body& b, const TwoWayPegD
     mempool_regenerate_proofs(t);
 }
 
-// net_task.rs:139-260
+// net_task.rs:139-260, with 3c26d98 (v0.19.3)
 void Node::disconnect_tip_(Txn& t)
 {
     auto tip_hash = state_.tip(t);
     if (!tip_hash) throw StateError("NoTip");
     Header th = *archive_.header(t, *tip_hash);
     Body tb = *archive_.body(t, *tip_hash);
-    uint32_t height = *state_.height(t);
-    auto last_applied = [&](const std::vector<std::pair<uint32_t, std::pair<Hash32, uint32_t>>>& rows) -> std::optional<std::pair<Hash32, uint32_t>> {
-        // rev_iter in key (memcmp) order, first entry applied below this height
-        for (auto it = rows.rbegin(); it != rows.rend(); ++it)
-            if (it->second.second < height) return it->second;
-        return std::nullopt;
-    };
-    auto dep = last_applied(state_.deposit_blocks(t));
-    auto wd = last_applied(state_.bundle_event_blocks(t));
+    // The tip connected the mainchain events after its parent's prev_main_hash, up to and including its own
+    // (reorg_to_tip's batch), so disconnect those; all ancestors at genesis. 3c26d98 (thunder-rust v0.19.3), under both
+    // rule sets: the old window started after the newest deposit / bundle-event row applied below the tip and, when one
+    // block applied both, at the bundle event's (earlier) mainchain block, so a later deposit of the parent's was undone
+    // again and disconnect_2wpd threw "assert deposit block": the reorg never committed. Node-local, not consensus.
     std::optional<Hash32> start;
-    if (dep && !wd) start = dep->first;
-    else if (!dep && wd) start = wd->first;
-    else if (dep && wd) {
-        if (dep->second < wd->second) start = wd->first;
-        else if (dep->second > wd->second) start = dep->first;
-        else start = archive_.is_main_descendant(t, wd->first, dep->first) ? wd->first : dep->first;
+    if (th.prev_side_hash) {
+        auto ph = archive_.header(t, *th.prev_side_hash);
+        if (!ph) throw ArchiveError("NoHeader " + bt::hex_encode(*th.prev_side_hash));
+        start = ph->prev_main_hash;
     }
     TwoWayPegData d;
     auto anc = main_ancestors(t, th.prev_main_hash, start);
@@ -692,8 +764,15 @@ void Node::disconnect_tip_(Txn& t)
         auto bi = archive_.main_block_info(t, *it);
         if (!bi.events.empty()) d.block_info.emplace_back(*it, bi);
     }
-    state_.disconnect_2wpd(t, d);
-    state_.disconnect_tip(t, th, tb);
+    if (state_.v019()) { // net_task.rs disconnect_tip_ (v0.19)
+        state_.disconnect_withdrawal_bundle_creation(t);
+        state_.disconnect_tip(t, th, tb); // the body
+        state_.disconnect_2wpd(t, d);
+        state_.disconnect_tip_header(t, th);
+    } else {
+        state_.disconnect_2wpd(t, d);
+        state_.disconnect_tip(t, th, tb);
+    }
     // restore the accumulator snapshot of the new tip (rustreexo has no undo)
     if (auto nt = state_.tip(t)) {
         auto acc = archive_.accumulator(t, *nt);
@@ -1001,6 +1080,16 @@ void Node::on_request(bt::quic::ConnId c, int64_t stream, Bytes payload)
             auto it = peers_.find(c);
             if (it == peers_.end()) return; // gone meanwhile: never create entries here
             auto& p = it->second;
+            // v0.19.3 (82f1943) check_peer_version: a peer older than 0.19.0 follows other rules; closed before anything
+            // it sends is acted on, not banned. Theirs does not reconnect to it; ours dials a seed again after 10 min.
+            if (cfg_.network != net::Network::Betanet && net::version_less(q.heartbeat.version, net::MIN_PEER_VERSION)) {
+                LOG_INFO("peer %s: version %llu.%llu.%llu is older than 0.19.0: closing", p.addr.to_string().c_str(),
+                         (unsigned long long)q.heartbeat.version.major, (unsigned long long)q.heartbeat.version.minor,
+                         (unsigned long long)q.heartbeat.version.patch);
+                p.incompatible = true;
+                ep_->close(c, "IncompatibleVersion");
+                return;
+            }
             Writer a, b;
             if (p.state) {
                 net::Request old;
@@ -1080,7 +1169,7 @@ void Node::on_request(bt::quic::ConnId c, int64_t stream, Bytes payload)
         try {
             std::lock_guard<std::recursive_mutex> l(mu_);
             Txn t(*store_);
-            state_.validate_transaction(t, q.tx);
+            state_.validate_transaction(t, q.tx, main_tip_height(t));
         } catch (const std::exception&) {
             ok = false;
         }
@@ -1340,6 +1429,7 @@ void Node::net_loop()
                 if (nl.owns_lock()) cached_tip_info_ = our_tip_info();
             }
             q.heartbeat.tip_info = cached_tip_info_;
+            q.heartbeat.version = net::network_version(cfg_.network);
             std::vector<bt::quic::ConnId> targets;
             {
                 std::lock_guard<std::mutex> l(peers_mu_);
