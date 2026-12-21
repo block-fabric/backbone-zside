@@ -2,7 +2,7 @@
 // Distributed under the MIT software license.
 //
 // `thunder-orchard-cli`: same subcommands and output as thunder-orchard's thunder_orchard_app_cli
-// (cli/lib.rs), over the node's JSON-RPC.
+// (cli/lib.rs, v0.19.3: 47 subcommands), over the node's JSON-RPC.
 #include <bt/jsonrpc.h>
 #include <bt/parse.h>
 
@@ -32,6 +32,8 @@ static std::map<std::string, Spec> specs()
     m["create-shield"] = {"create_shield", {}, {{"--value-sats", "value_sats"}, {"--fee-sats", "fee_sats"}}, S::Raw, {"value_sats", "fee_sats"}, {}};
     m["create-shielded-transfer"] = {"create_shielded_transfer", {"dest"}, {{"--value-sats", "value_sats"}, {"--fee-sats", "fee_sats"}}, S::Raw, {"dest", "value_sats", "fee_sats"}, {}};
     m["create-transparent-transfer"] = {"create_transparent_transfer", {"dest"}, {{"--value-sats", "value_sats"}, {"--fee-sats", "fee_sats"}}, S::Raw, {"dest", "value_sats", "fee_sats"}, {}};
+    // v0.19.3: a JSON map of transparent address -> sats, e.g. '{"<address>": 1000}'
+    m["create-transparent-transfer-many"] = {"create_transparent_transfer_many", {"dests"}, {{"--fee-sats", "fee_sats"}}, S::Raw, {"dests", "fee_sats"}, {"dests"}};
     m["create-unshield"] = {"create_unshield", {}, {{"--value-sats", "value_sats"}, {"--fee-sats", "fee_sats"}}, S::Raw, {"value_sats", "fee_sats"}, {}};
     m["create-withdrawal"] = {"create_withdrawal", {"mainchain_address"}, {{"--amount-sats", "amount_sats"}, {"--fee-sats", "fee_sats"}, {"--mainchain-fee-sats", "mainchain_fee_sats"}}, S::Raw, {"mainchain_address", "amount_sats", "fee_sats", "mainchain_fee_sats"}, {}};
     m["format-deposit-address"] = {"format_deposit_address", {"address"}, {}, S::Raw, {"address"}, {}};
@@ -49,6 +51,8 @@ static std::map<std::string, Spec> specs()
     m["get-shielded-wallet-addresses"] = {"get_shielded_wallet_addresses", {}, {}, S::Pretty, {}, {}};
     m["get-transaction"] = {"get_transaction", {"txid"}, {}, S::Pretty, {"txid"}, {}};
     m["get-transparent-wallet-addresses"] = {"get_transparent_wallet_addresses", {}, {}, S::Pretty, {}, {}};
+    m["get-wallet-orchard-notes"] = {"get_wallet_orchard_notes", {}, {}, S::Pretty, {}, {}};
+    m["get-wallet-orchard-notes-unconfirmed"] = {"get_wallet_orchard_notes_unconfirmed", {}, {}, S::Pretty, {}, {}};
     m["get-wallet-stxos"] = {"get_wallet_stxos", {}, {}, S::Pretty, {}, {}};
     m["get-wallet-stxos-unconfirmed"] = {"get_wallet_stxos_unconfirmed", {}, {}, S::Pretty, {}, {}};
     m["get-wallet-utxos"] = {"get_wallet_utxos", {}, {}, S::Pretty, {}, {}};

@@ -34,6 +34,15 @@ struct ZsBuilder; // orchard_ffi.h
 
 namespace zside {
 
+/** rpc-api OrchardNote (v0.19.3 b362cc1): a note the wallet holds. */
+struct OrchardNoteView {
+    Hash32 nullifier;
+    ShieldedAddress recipient;
+    uint64_t value = 0;
+};
+/** Their BTreeMap<Nullifier, _> order: pasta Fp::cmp, the 32 little-endian bytes compared from the last one down. */
+bool nullifier_less(const Hash32& a, const Hash32& b);
+
 /** types/wallet.rs Balance */
 struct Balance {
     uint64_t total_shielded = 0, total_transparent = 0, available_shielded = 0, available_transparent = 0;
@@ -116,9 +125,16 @@ public:
     std::vector<std::pair<OutPoint, Output>> utxos_unconfirmed();
     std::vector<std::pair<OutPoint, SpentOutput>> stxos_unconfirmed();
     std::vector<WalletNote> notes(); // unspent confirmed notes
+    /** get_wallet_orchard_notes (v0.19.3): confirmed notes not spent on chain nor by a mempool tx, by nullifier. */
+    std::vector<OrchardNoteView> orchard_notes();
+    /** get_wallet_orchard_notes_unconfirmed: notes (value > 0) that mempool txs pay to us, by nullifier. */
+    std::vector<OrchardNoteView> orchard_notes_unconfirmed();
     Balance balance();
 
     Transaction create_transparent_transfer(const Address& dest, uint64_t value, uint64_t fee);
+    /** create_transparent_transaction_many (v0.19.3 a9a0ef2): one output per destination in the order of their
+     *  BTreeMap<TransparentAddress, _> (the 20 address bytes), then the change to a new address. Empty: refused. */
+    Transaction create_transparent_transfer_many(const std::map<Address, uint64_t>& dests, uint64_t fee);
     Transaction create_withdrawal(const bt::btc::Address& main_address, uint64_t value, uint64_t main_fee, uint64_t fee);
     /** wallet/mod.rs create_shield_transaction(_from_utxos), without their optional note
      *  consolidation: transparent coins -> a new note of `value` (SPENDS_DISABLED, empty anchor). */

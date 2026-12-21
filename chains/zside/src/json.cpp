@@ -32,6 +32,13 @@ UniValue outpoint(const OutPoint& o)
         return r;
     }
     UniValue inner = obj();
+    if (o.kind == OutPoint::UnsuccessfulWithdrawal) { // v0.19: { m6id (bitcoin txid text), height, vout }
+        inner.pushKV("m6id", bt::hex_encode_rev(o.txid.span()));
+        inner.pushKV("height", UniValue(uint64_t(o.height)));
+        inner.pushKV("vout", UniValue(uint64_t(o.vout)));
+        r.pushKV("UnsuccessfulWithdrawal", inner);
+        return r;
+    }
     inner.pushKV("txid", hash(o.txid));
     inner.pushKV("vout", UniValue(uint64_t(o.vout)));
     r.pushKV(o.kind == OutPoint::Regular ? "Regular" : "Coinbase", inner);
@@ -232,7 +239,8 @@ UniValue header(const Header& h)
     r.pushKV("prev_side_hash", h.prev_side_hash ? hash(*h.prev_side_hash) : UniValue());
     r.pushKV("prev_main_hash", btc_hash(h.prev_main_hash));
     UniValue roots = arr();
-    for (auto& x : h.roots) roots.push_back(node_hash(x)); // thunder-orchard: plain serde (no DisplayFromStr)
+    // DisplayFromStr (thunder-orchard c8c195b, v0.18.2+ and v0.19): hex strings, as thunder-rust; b225827 had plain serde
+    for (auto& x : h.roots) roots.push_back(UniValue(x.to_string()));
     r.pushKV("roots", roots);
     return r;
 }
@@ -441,6 +449,15 @@ OutPoint parse_outpoint(const UniValue& v)
         o.vout = uint32_t(*vout);
         return o;
     }
+    if (k == "UnsuccessfulWithdrawal") {
+        o.kind = OutPoint::UnsuccessfulWithdrawal;
+        o.txid = parse_btc_hash(x["m6id"]);
+        uint64_t height = parse_u64(x["height"]), vout = parse_u64(x["vout"]);
+        if (height > UINT32_MAX || vout > UINT32_MAX) throw Error("out of range", &v);
+        o.height = uint32_t(height);
+        o.vout = uint32_t(vout);
+        return o;
+    }
     if (k != "Regular" && k != "Coinbase") throw Error("invalid OutPoint variant", &v);
     o.kind = k == "Regular" ? OutPoint::Regular : OutPoint::Coinbase;
     o.txid = parse_hash(x["txid"]);
@@ -614,7 +631,8 @@ Header parse_header(const UniValue& v)
     h.merkle_root = parse_hash(v["merkle_root"]);
     if (!v["prev_side_hash"].isNull()) h.prev_side_hash = parse_hash(v["prev_side_hash"]);
     h.prev_main_hash = parse_btc_hash(v["prev_main_hash"]);
-    for (auto& r : v["roots"].getValues()) h.roots.push_back(parse_node_hash(r));
+    // FromStr (hex) since c8c195b; the plain serde form of b225827 still accepted
+    for (auto& r : v["roots"].getValues()) h.roots.push_back(r.isStr() && r.get_str().size() == 64 ? bt::utreexo::NodeHash::some(parse_hash(r)) : parse_node_hash(r));
     return h;
 }
 

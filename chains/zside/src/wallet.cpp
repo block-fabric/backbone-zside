@@ -8,6 +8,7 @@
 #include <sodium.h>
 
 #include <algorithm>
+#include <cstring>
 
 namespace zside {
 
@@ -463,6 +464,69 @@ ShieldedView Wallet::shielded_view()
     return v;
 }
 
+bool nullifier_less(const Hash32& a, const Hash32& b)
+{
+    for (size_t i = 32; i-- > 0;)
+        if (a.data()[i] != b.data()[i]) return a.data()[i] < b.data()[i];
+    return false;
+}
+
+static ShieldedAddress note_recipient(const bt::ByteArray<115>& note)
+{
+    ShieldedAddress a;
+    std::memcpy(a.b.data(), note.data(), 43); // orchard_ffi note layout: the 43 raw recipient bytes first
+    return a;
+}
+
+static void sort_notes(std::vector<OrchardNoteView>& v)
+{
+    std::sort(v.begin(), v.end(), [](const OrchardNoteView& x, const OrchardNoteView& y) { return nullifier_less(x.nullifier, y.nullifier); });
+}
+
+// rpc_server.rs get_wallet_orchard_notes (v0.19.3): their orchard_notes table, which loses a note when a mempool tx of
+// ours spends it (spend_orchard_notes_unconfirmed) or the chain does
+std::vector<OrchardNoteView> Wallet::orchard_notes()
+{
+    auto s = scan();
+    std::vector<OrchardNoteView> r;
+    for (auto& n : s.notes)
+        if (!s.pending_nullifiers.count(n.nullifier)) r.push_back(OrchardNoteView{n.nullifier, note_recipient(n.note), n.value});
+    sort_notes(r);
+    return r;
+}
+
+// get_wallet_orchard_notes_unconfirmed: their orchard_notes_unconfirmed, the notes (value > 0) of mempool txs our keys
+// decrypt (both scopes, so change too)
+std::vector<OrchardNoteView> Wallet::orchard_notes_unconfirmed()
+{
+    std::vector<OrchardNoteView> r;
+    auto sd = seed();
+    if (!sd) return r;
+    auto fvk = full_viewing_key(orchard_spending_key(*sd, deriv_));
+    for (auto& at : node_.mempool()) {
+        if (!at.transaction.orchard_bundle) continue;
+        auto& b = *at.transaction.orchard_bundle;
+        Bytes acts = orchard_ffi_actions(b);
+        ZsBundle* zb = zs_bundle_parse(acts.data(), b.actions.size(), b.flags, b.value_balance, b.anchor.data(), b.proof.data(), b.proof.size(), b.binding_sig.data());
+        if (!zb) continue;
+        for (size_t i = 0; i < b.actions.size(); i++) {
+            bt::ByteArray<115> note;
+            uint8_t memo[512];
+            if (zs_bundle_decrypt(zb, i, fvk.data(), note.data(), memo) < 0) continue;
+            uint64_t v = 0;
+            for (int k = 7; k >= 0; k--) v = v << 8 | note[43 + k];
+            if (v == 0) continue;
+            OrchardNoteView n{{}, note_recipient(note), v};
+            zs_note_nullifier(note.data(), fvk.data(), n.nullifier.data());
+            r.push_back(n);
+        }
+        zs_bundle_free(zb);
+    }
+    sort_notes(r);
+    r.erase(std::unique(r.begin(), r.end(), [](const OrchardNoteView& x, const OrchardNoteView& y) { return x.nullifier == y.nullifier; }), r.end());
+    return r;
+}
+
 // get_balance (:1521-1581): transparent from UTXOs (withdrawals not available) plus outputs
 // spent by unconfirmed txs; shielded from unspent notes plus notes spent by unconfirmed txs.
 Balance Wallet::balance()
@@ -493,6 +557,7 @@ std::pair<uint64_t, std::vector<std::pair<OutPoint, Output>>> Wallet::select_tra
     uint64_t total = 0;
     std::vector<std::pair<OutPoint, Output>> sel;
     for (auto& [op, o] : u) {
+        if (!node_.spendable_next_block(op)) continue; // v0.19: immature coinbase outputs and deposits (d99a70c)
         if (o.content.kind == Content::Withdrawal || pending.count(op)) continue;
         if (total > value) break;
         total += o.get_value();
@@ -531,6 +596,21 @@ Transaction Wallet::create_transparent_transfer(const Address& dest, uint64_t va
     tx.inputs = ins;
     tx.proof = proof;
     tx.outputs.push_back(Output{dest, Content{Content::Value, value, 0, {}}});
+    tx.outputs.push_back(Output{get_new_transparent_address(), Content{Content::Value, total - value - fee, 0, {}}});
+    return tx;
+}
+
+Transaction Wallet::create_transparent_transfer_many(const std::map<Address, uint64_t>& dests, uint64_t fee)
+{
+    if (dests.empty()) throw std::runtime_error("no transfer destination");
+    uint64_t value = 0;
+    for (auto& [_, v] : dests) value = add(value, v);
+    auto [total, coins] = select_transparent(add(value, fee));
+    auto [ins, proof] = inputs_with_proof(node_, coins);
+    Transaction tx;
+    tx.inputs = ins;
+    tx.proof = proof;
+    for (auto& [a, v] : dests) tx.outputs.push_back(Output{a, Content{Content::Value, v, 0, {}}});
     tx.outputs.push_back(Output{get_new_transparent_address(), Content{Content::Value, total - value - fee, 0, {}}});
     return tx;
 }
