@@ -30,7 +30,7 @@ struct Version {
 /** The thunder-orchard release whose rules and P2P version a network runs here: 0.18.1 on betanet (b225827), 0.19.3
  *  (61181fe) on every other network, as upstream (v0.19 applies its rules on all its networks). */
 inline Version network_version(Network n) { return n == Network::Betanet ? Version{0, 18, 1} : Version{0, 19, 3}; }
-/** v0.19.3 lib/net/peer/mod.rs MIN_PEER_VERSION (82f1943): a peer whose heartbeat says it is older is closed, not
+/** v0.19.3 lib/net/peer/mod.rs MIN_PEER_VERSION (19297c1): a peer whose heartbeat says it is older is closed, not
  *  followed (0.19.0 changed consensus). Not on betanet, whose nodes are all 0.18.x. */
 constexpr Version MIN_PEER_VERSION{0, 19, 0};
 inline bool version_less(const Version& a, const Version& b)

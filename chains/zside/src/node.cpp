@@ -1080,7 +1080,7 @@ void Node::on_request(bt::quic::ConnId c, int64_t stream, Bytes payload)
             auto it = peers_.find(c);
             if (it == peers_.end()) return; // gone meanwhile: never create entries here
             auto& p = it->second;
-            // v0.19.3 (82f1943) check_peer_version: a peer older than 0.19.0 follows other rules; closed before anything
+            // v0.19.3 (19297c1) check_peer_version: a peer older than 0.19.0 follows other rules; closed before anything
             // it sends is acted on, not banned. Theirs does not reconnect to it; ours dials a seed again after 10 min.
             if (cfg_.network != net::Network::Betanet && net::version_less(q.heartbeat.version, net::MIN_PEER_VERSION)) {
                 LOG_INFO("peer %s: version %llu.%llu.%llu is older than 0.19.0: closing", p.addr.to_string().c_str(),
