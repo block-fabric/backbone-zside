@@ -3,6 +3,7 @@
 #include <zside/appui.h>
 #include <zside/json.h>
 
+#include <bt/agent.h>
 #include <bt/appui/phrase.h>
 #include <bt/appui/text.h>
 #include <bt/fsperm.h>
@@ -31,7 +32,7 @@ const char* WALLET_NAME = "main";
 const char* WALLET_READ = "get_transparent_wallet_addresses";
 /** The LayerTwo read that stands for the shielded account: its notes, memos and shielded addresses. */
 const char* SHIELDED_READ = "get_shielded_wallet_addresses";
-const char* VERSION_TEXT = "0.1.0 (thunder-orchard 0.18.1 compatible)";
+const std::string VERSION_TEXT = std::string{bt::agent_version()} + " (thunder-orchard 0.19.3 compatible on mainnet, 0.18.1 on betanet)";
 /** What a shielded address looks like (Bech32m, HRP t-shld on every network). */
 const char* SHIELDED_PREFIX = "t-shld1";
 

@@ -6,7 +6,7 @@
   "datadirName": "thunder-orchard",
   "addressFlags": "addr",
   "hostApi": 1,
-  "networks": ["betanet", "regtest", "signet", "forknet"],
+  "networks": ["mainnet", "betanet", "regtest", "signet", "forknet"],
   "rpcPort": 6098,
   "p2pPort": 4098,
   "protocol": ["webuihost", "describeconfirmation", "webuievents", "webuichosenfile", "appserverproof"],
