@@ -1,9 +1,10 @@
 # zSide (eCash slot 98) rule module and binaries.
 
 # The reference Orchard crates (orchard 0.14.0, halo2_proofs 0.3.2: the versions thunder-orchard
-# b225827 links) behind a C ABI, built from rust/ with the pinned Cargo.lock, offline, from the
+# b225827 and v0.19.3 link) behind a C ABI, built from rust/ with the pinned Cargo.lock, offline, from the
 # vendored sources (rust/fetch-vendor.sh fills rust/vendor and checks it against VENDOR.sha256).
 find_program(CARGO cargo HINTS $ENV{HOME}/.cargo/bin REQUIRED)
+set(ZS_CARGO_JOBS 4 CACHE STRING "cargo build jobs for the Orchard crates")
 set(ZS_RUST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../rust)
 set(ZS_RUST_TARGET_DIR ${CMAKE_BINARY_DIR}/rust-target)
 if(CMAKE_CROSSCOMPILING AND WIN32)
@@ -18,7 +19,7 @@ file(GLOB ZS_RUST_SRCS ${ZS_RUST_DIR}/zside_orchard_ffi/src/*.rs)
 add_custom_command(
   OUTPUT ${ZS_RUST_LIB}
   COMMAND ${CMAKE_COMMAND} -E env CARGO_TARGET_DIR=${ZS_RUST_TARGET_DIR}
-          ${CARGO} build --release --locked --offline -j 4 ${ZS_RUST_TARGET_ARG}
+          ${CARGO} build --release --locked --offline -j ${ZS_CARGO_JOBS} ${ZS_RUST_TARGET_ARG}
           --manifest-path ${ZS_RUST_DIR}/zside_orchard_ffi/Cargo.toml
   DEPENDS ${ZS_RUST_SRCS} ${ZS_RUST_DIR}/zside_orchard_ffi/Cargo.toml ${ZS_RUST_DIR}/zside_orchard_ffi/Cargo.lock
   WORKING_DIRECTORY ${ZS_RUST_DIR}

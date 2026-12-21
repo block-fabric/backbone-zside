@@ -29,8 +29,8 @@
 
 using namespace zside;
 
-static const char* VERSION = "0.18.1";
-static const std::string OUR_VERSION = bt::agent() + " (Backbone drop-in; thunder-orchard 0.18.1 compatible)";
+static const char* VERSION = "0.19.3";
+static const std::string OUR_VERSION = bt::agent() + " (Backbone drop-in; thunder-orchard 0.19.3 compatible on mainnet, 0.18.1 on betanet)";
 
 static std::atomic<bool> g_stop{false};
 static void on_signal(int) { g_stop = true; }
@@ -62,7 +62,7 @@ static void usage()
 {
     std::printf(
         "Usage: thunder-orchard [OPTIONS]\n\n"
-        "Options (thunder-orchard 0.18.1 compatible):\n"
+        "Options (thunder-orchard 0.19.3 compatible; 0.18.1 on betanet):\n"
         "      --add-peer <ADD_PEERS>                 Additional peers to dial on startup, as host:port\n"
         "  -d, --datadir <DATADIR>                    Data directory [default: %s]\n"
         "      --headless                             Accepted; there is no GUI\n"
@@ -70,10 +70,11 @@ static void usage()
         "      --log-level-file <LOG_LEVEL_FILE>      [default: WARN]\n"
         "      --log-level <LOG_LEVEL>                [default: DEBUG]\n"
         "      --mainchain-grpc-url <URL>             [default: http://localhost:50051]\n"
-        "      --mainchain-grpc-ca-cert <PEM>         Extra CA for an https mainchain URL\n"
+        "      --mainchain-grpc-ca-cert <PEM>         Trust only this CA for an https mainchain URL (default: system roots)\n"
         "      --mnemonic-seed-phrase-path <PATH>     Path to a mnemonic seed phrase\n"
         "  -n, --net-addr <NET_ADDR>                  [default: 0.0.0.0:4098]\n"
-        "      --network <NETWORK>                    betanet | forknet | regtest | signet [default: betanet]\n"
+        "      --network <NETWORK>                    mainnet | forknet | regtest | signet | betanet [default: mainnet]\n"
+        "                                             (mainnet: eCash mainnet; betanet, retired: b225827's rules)\n"
         "      --network-magic <HEX>                  Override the 4-byte network magic\n"
         "  -p, --private-rpc-addr <ADDR>              [default: 127.0.0.1:6098]\n"
         "  -r, --rpc-addr <ADDR>                      [default: 127.0.0.1:6098]\n"
@@ -89,7 +90,10 @@ static void usage()
         "      --bt-no-p2p                            Disable P2P networking\n"
         "      --bt-rebuild-side-tips                 Drop and rebuild the side-tips index from the mainchain\n"
         "      --bt-wallet-derivation <v0.18.1|v0.18.0>  Key derivation of an imported mnemonic: v0.18.1 = BLAKE3 (current),\n"
-        "                                             v0.18.0 = HMAC-SHA512 (wallets made before 6f54f21) [default: v0.18.1]\n",
+        "                                             v0.18.0 = HMAC-SHA512 (wallets made before 6f54f21) [default: v0.18.1]\n"
+        "      --bt-consensus <v0.19|v0.18>           Consensus rules [default: v0.18 on betanet, v0.19 elsewhere]\n"
+        "      --bt-mainchain-poll-secs <N>           Ask the mainchain for its tip every N seconds (1-60) [default: 2]\n"
+        "      --bt-mainchain-sync-pause-ms <N>       Pause between the block-info batches of a mainchain sync (0-10000) [default: 0]\n",
         default_datadir().c_str(), VERSION);
     std::printf("\n%s", bt::appui::usage().c_str());
 }
@@ -195,7 +199,8 @@ int main(int argc, char** argv)
             }
         } else if (a == "--network") {
             if (!next(v)) return 2;
-            if (v == "betanet") cfg.network = net::Network::Betanet;
+            if (v == "mainnet") cfg.network = net::Network::Mainnet;
+            else if (v == "betanet") cfg.network = net::Network::Betanet;
             else if (v == "forknet") cfg.network = net::Network::Forknet;
             else if (v == "regtest") cfg.network = net::Network::Regtest;
             else if (v == "signet") cfg.network = net::Network::Signet;
@@ -238,6 +243,30 @@ int main(int argc, char** argv)
         } else if (a == "--bt-wallet-derivation") {
             if (!next(v)) return 2;
             variant = v == "v0.18.0" ? KeyDerivation::Hmac : KeyDerivation::Blake3;
+        } else if (a == "--bt-mainchain-poll-secs") {
+            if (!next(v)) return 2;
+            auto n = bt::parse_u64(v);
+            if (!n || *n < 1 || *n > 60) {
+                std::fprintf(stderr, "error: invalid value '%s' for '--bt-mainchain-poll-secs'\n", v.c_str());
+                return 2;
+            }
+            cfg.mainchain_poll_ms = unsigned(*n * 1000);
+        } else if (a == "--bt-mainchain-sync-pause-ms") {
+            if (!next(v)) return 2;
+            auto n = bt::parse_u64(v);
+            if (!n || *n > 10000) {
+                std::fprintf(stderr, "error: invalid value '%s' for '--bt-mainchain-sync-pause-ms'\n", v.c_str());
+                return 2;
+            }
+            cfg.mainchain_sync_pause_ms = unsigned(*n);
+        } else if (a == "--bt-consensus") {
+            if (!next(v)) return 2;
+            if (v == "v0.19") cfg.rules = Rules::V0_19;
+            else if (v == "v0.18") cfg.rules = Rules::V0_18;
+            else {
+                std::fprintf(stderr, "error: invalid value '%s' for '--bt-consensus'\n", v.c_str());
+                return 2;
+            }
         } else {
             unknown.push_back(argv[i]);
         }
@@ -251,7 +280,8 @@ int main(int argc, char** argv)
     bt::log::set_file(logs, log_level_file);
     for (auto& u : unknown) LOG_WARN("ignoring unknown argument '%s'", u.c_str());
     if (!headless) LOG_INFO("no GUI in this build; running headless");
-    LOG_INFO("%s starting: datadir %s, network magic override %s, mainchain %s", OUR_VERSION.c_str(), cfg.datadir.c_str(),
+    LOG_INFO("%s starting: network %s (consensus %s), datadir %s, network magic override %s, mainchain %s", OUR_VERSION.c_str(),
+             net::network_name(cfg.network), cfg.effective_rules() == Rules::V0_19 ? "v0.19.3" : "v0.18.1", cfg.datadir.c_str(),
              cfg.magic_override ? "yes" : "no", cfg.mainchain_grpc_url.c_str());
 
     std::signal(SIGINT, on_signal);
