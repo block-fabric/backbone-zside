@@ -115,12 +115,12 @@ TEST(appui_l2l_rpc_byte_identical_with_and_without_the_app_layer)
     bt::jsonrpc::Server after;
     register_rpc(after, *h.app, true, true);
     CHECK(before.methods() == after.methods());
-    CHECK_EQ(before.methods().size(), size_t{44});
+    CHECK_EQ(before.methods().size(), size_t{47}); // thunder-orchard v0.19.3: 44 + create_transparent_transfer_many and the two notes reads
     // Every method, with no parameters, with wrong ones, and (the reads) with right ones: the same bytes.
     const std::vector<std::string> bad{"[]", "[1,2,3,4,5]", R"(["x"])", R"({"nope":1})", "[null]", R"([true,"x",-1])"};
     static const std::set<std::string> changes{"stop", "mine", "get_new_shielded_address", "get_new_transparent_address", "generate_mnemonic",
                                                "set_seed_from_mnemonic", "create_deposit", "create_shield", "create_shielded_transfer",
-                                               "create_transparent_transfer", "create_unshield", "create_withdrawal", "connect_peer", "forget_peer",
+                                               "create_transparent_transfer", "create_transparent_transfer_many", "create_unshield", "create_withdrawal", "connect_peer", "forget_peer",
                                                "invalidate_block", "remove_from_mempool", "submit_transaction", "connect_block", "get_block_template",
                                                "sign_transaction"};
     size_t compared{0};
