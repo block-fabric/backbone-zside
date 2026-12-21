@@ -2,7 +2,9 @@
 // Distributed under the MIT software license.
 //
 // zSide state machine: a literal port of thunder-orchard b225827 lib/state/{mod,block,orchard,
-// two_way_peg_data}.rs (thunder-rust's state plus the Orchard pool) over our ordered KV store. Tables, key encodings and iteration
+// two_way_peg_data}.rs (thunder-rust's state plus the Orchard pool) over our ordered KV store, and of v0.19.3 (61181fe)
+// under Rules::V0_19, the rules of LayerTwo's mainnet (v0.19 has no betanet; betanet keeps b225827's, v0.18.1). The
+// v0.19 state code is thunder-rust v0.19's, ported in backbone-thunder (76f2e34, 070dc35). Tables, key encodings and iteration
 // order mirror their LMDB databases where the order is observable (e.g. deposit_blocks is
 // keyed by little-endian u32 under memcmp order, exactly like their SerdeBincode<u32> key).
 #pragma once
@@ -18,7 +20,19 @@
 
 namespace zside {
 
-constexpr uint32_t WITHDRAWAL_BUNDLE_FAILURE_GAP = 4; // lib/state/mod.rs:37
+constexpr uint32_t WITHDRAWAL_BUNDLE_FAILURE_GAP = 4; // lib/state/mod.rs:37 (v0.19: also the pending bundle's submission timeout)
+/** transaction/outpoint.rs (v0.19, d99a70c) */
+constexpr uint32_t COINBASE_MATURITY = 50;
+constexpr uint32_t DEPOSIT_MATURITY = 50;
+
+/** The consensus rules followed: thunder-orchard b225827 (v0.18.1; betanet) or v0.19.3 (mainnet, and upstream's other
+ *  networks; = thunder-rust v0.19 plus the unchanged Orchard rules). v0.19 changes, all at once from genesis: the merkle
+ *  root commits to the transparent authorizations (c607898); coinbase
+ *  outputs and deposits mature after 50 sidechain / mainchain blocks (d99a70c); the 2WPD is connected before the block's
+ *  transactions, the withdrawal bundle built after them, its outputs spent at construction, a failed or dropped (not
+ *  submitted within 4 blocks) bundle's outputs recreated at UnsuccessfulWithdrawal outpoints, withdrawal outputs
+ *  spendable by transactions, bundle outputs ordered by fee density (ec56149). */
+enum class Rules : uint8_t { V0_18, V0_19 };
 
 /** A consensus failure. `panic` marks paths where their node panics instead of erroring;
  *  the network cannot connect such a block either, so we reject it too. */
@@ -115,8 +129,13 @@ public:
         T_ORCHARD_FRONTIER = 20, T_ORCHARD_HISTORICAL_ROOTS, T_ORCHARD_BLOCK_ROOT, T_ORCHARD_NULLIFIERS,
         // the frontier before a block that changed it (their archive orchard_frontiers walk,
         // lib/archive/mod.rs get_orchard_frontier): restored on disconnect
-        T_ORCHARD_FRONTIER_UNDO
+        T_ORCHARD_FRONTIER_UNDO,
+        // v0.19
+        T_COINBASE_HEIGHT = 30, T_DEPOSIT_MAIN_HEIGHT, T_DROPPED_BUNDLES
     };
+
+    Rules rules = Rules::V0_18;
+    bool v019() const { return rules == Rules::V0_19; }
 
     std::optional<Hash32> tip(const bt::kv::Txn& t) const;
     std::optional<uint32_t> height(const bt::kv::Txn& t) const;
@@ -138,6 +157,14 @@ public:
     std::vector<std::pair<uint32_t, std::pair<Hash32, uint32_t>>> deposit_blocks(const bt::kv::Txn& t) const;
     std::vector<std::pair<uint32_t, std::pair<Hash32, uint32_t>>> bundle_event_blocks(const bt::kv::Txn& t) const;
     uint64_t sidechain_wealth(const bt::kv::Txn& t) const;
+    /** v0.19: coinbase_height (sidechain height of a coinbase txid), deposit_mainchain_height (mainchain height of a
+     *  deposit txid), dropped_withdrawal_bundles. */
+    std::optional<uint32_t> coinbase_height(const bt::kv::Txn& t, const Hash32& coinbase_txid) const;
+    std::optional<uint32_t> deposit_main_height(const bt::kv::Txn& t, const Hash32& deposit_txid) const;
+    std::optional<RollBack<Hash32>> dropped_bundles(const bt::kv::Txn& t) const;
+    /** Whether `op` may be spent in a block at `spend_height` whose prev_main is at `main_height` (v0.19 maturity; always
+     *  under v0.18). The wallet's coin selection (wallet/mod.rs select_coins): an unknown height counts as immature. */
+    bool input_mature(const bt::kv::Txn& t, const OutPoint& op, uint32_t spend_height, uint32_t main_height) const;
 
     // ---- Orchard (lib/state/orchard.rs)
     /** serde-bincode Frontier blob (Option<NonEmptyFrontier>); [0] when empty. */
@@ -158,20 +185,43 @@ public:
         bool authorizations = true;
         bool roots = true;
     };
-    PrevalidatedBlock prevalidate(const bt::kv::Txn& t, const Header& h, const Body& b, CheckOpts opts) const;
-    PrevalidatedBlock prevalidate(const bt::kv::Txn& t, const Header& h, const Body& b) const { return prevalidate(t, h, b, CheckOpts{}); }
+    /** `prev_main_height`: the mainchain height of h.prev_main_hash (v0.19 deposit maturity; unused under v0.18). Under
+     *  v0.19 the 2WPD must be connected first, and the roots checked are those after the bundle construction. */
+    PrevalidatedBlock prevalidate(const bt::kv::Txn& t, const Header& h, const Body& b, uint32_t prev_main_height, CheckOpts opts) const;
+    PrevalidatedBlock prevalidate(const bt::kv::Txn& t, const Header& h, const Body& b, CheckOpts opts) const { return prevalidate(t, h, b, 0, opts); }
+    PrevalidatedBlock prevalidate(const bt::kv::Txn& t, const Header& h, const Body& b) const { return prevalidate(t, h, b, 0, CheckOpts{}); }
+    /** Under v0.19 the tip and height are not moved here: connect_header does, then maybe_create_withdrawal_bundle. */
     void connect_prevalidated(bt::kv::Txn& t, const Header& h, const Body& b, const PrevalidatedBlock& pre) const;
+    /** Under v0.19 only the body: disconnect_withdrawal_bundle_creation before it; disconnect_2wpd, then
+     *  disconnect_tip_header, after it. */
     void disconnect_tip(bt::kv::Txn& t, const Header& h, const Body& b) const;
-    /** State::validate_transaction (mempool / submit_transaction); returns the fee. */
-    uint64_t validate_transaction(const bt::kv::Txn& t, const AuthorizedTransaction& tx) const;
-    /** validate_filled_transaction (lib/state/mod.rs:384-430): fee of a filled tx including
+    /** v0.19 block.rs connect_header / disconnect_tip_header: tip, height, coinbase height. */
+    void connect_header(bt::kv::Txn& t, const Header& h) const;
+    void disconnect_tip_header(bt::kv::Txn& t, const Header& h) const;
+    /** State::validate_transaction (mempool / submit_transaction); returns the fee. `main_height`: the mainchain tip's
+     *  height (v0.19 deposit maturity). */
+    uint64_t validate_transaction(const bt::kv::Txn& t, const AuthorizedTransaction& tx, uint32_t main_height = 0) const;
+    /** validate_filled_transaction (lib/state/mod.rs:384-430, v0.18): fee of a filled tx including
      *  the Orchard value balance, or throws. */
     static uint64_t validate_filled(const FilledTransaction& ft);
+    /** validate_filled_transaction under the rules followed (v0.19: maturity at `main_height`, withdrawal outputs
+     *  spendable). */
+    uint64_t validate_filled(const bt::kv::Txn& t, const FilledTransaction& ft, uint32_t main_height) const;
 
     // ---- two-way peg (lib/state/two_way_peg_data.rs)
-    void connect_2wpd(bt::kv::Txn& t, const bt::mainchain::TwoWayPegData& d) const;
+    /** `event_heights`: the mainchain height of each d.block_info entry (v0.19 deposit_mainchain_height; may be empty
+     *  under v0.18). Under v0.19 connected BEFORE the block's transactions, then a stale pending bundle dropped. */
+    void connect_2wpd(bt::kv::Txn& t, const bt::mainchain::TwoWayPegData& d, const std::vector<uint32_t>& event_heights = {}) const;
     void disconnect_2wpd(bt::kv::Txn& t, const bt::mainchain::TwoWayPegData& d) const;
     std::optional<WithdrawalBundle> collect_withdrawal_bundle(const bt::kv::Txn& t, uint32_t block_height) const;
+    // ---- v0.19 bundle construction (two_way_peg_data.rs maybe_create_withdrawal_bundle and friends)
+    bool withdrawal_bundle_creation_due(const bt::kv::Txn& t, uint32_t block_height) const;
+    void maybe_create_withdrawal_bundle(bt::kv::Txn& t) const;
+    void disconnect_withdrawal_bundle_creation(bt::kv::Txn& t) const;
+    /** The accumulator diff the construction at `block_height` would make after the block's transactions. */
+    AccumulatorDiff simulate_withdrawal_bundle_construction(const bt::kv::Txn& t, uint32_t block_height, const std::vector<FilledTransaction>& filled,
+                                                            const Coinbase& coinbase, const Hash32& coinbase_txid) const;
+    bool stale_pending_bundle_drop_due(const bt::kv::Txn& t, uint32_t block_height) const;
 
     /** proto.rs:446-506: deposit address = OP_RETURN bytes as UTF-8 base58 of 20 bytes, else ALL_ZEROS. */
     static Output deposit_output(const bt::mainchain::Deposit& d);
@@ -185,6 +235,11 @@ private:
     void disconnect_bundle_confirmed(bt::kv::Txn& t, uint32_t h, AccumulatorDiff& diff, const Hash32& m6id) const;
     void disconnect_bundle_failed(bt::kv::Txn& t, uint32_t h, AccumulatorDiff& diff, const Hash32& m6id) const;
     void apply_diff(bt::kv::Txn& t, const AccumulatorDiff& d) const;
+    void validate_input_maturity(const bt::kv::Txn& t, uint32_t main_height, const OutPoint& op) const;
+    void recreate_bundle_outputs(bt::kv::Txn& t, AccumulatorDiff& diff, uint32_t block_height, const Hash32& m6id, const WithdrawalBundle& b) const;
+    void delete_recreated_outputs(bt::kv::Txn& t, AccumulatorDiff& diff, uint32_t block_height, const Hash32& m6id, const WithdrawalBundle& b) const;
+    void maybe_drop_stale_pending_bundle(bt::kv::Txn& t, AccumulatorDiff& diff, uint32_t block_height) const;
+    void disconnect_dropped_bundle(bt::kv::Txn& t, AccumulatorDiff& diff, uint32_t block_height) const;
 };
 
 /** lib/mempool/mod.rs insert (:57-100) puts each input and nullifier as it checks them, so a
