@@ -9,7 +9,8 @@ target_compile_definitions(bt_tests PRIVATE BT_TEST_DATA_DIR="${CMAKE_CURRENT_SO
 add_test(NAME bt_tests COMMAND bt_tests)
 if(BT_WITH_NET)
   # The node's P2P hardening, over QUIC on loopback.
-  target_sources(bt_tests PRIVATE test_zside_node.cpp)
+  # test_zside_v019.cpp: the v0.19 rules; its 2WPD-window cases drive a Node on an in-memory store.
+  target_sources(bt_tests PRIVATE test_zside_node.cpp test_zside_v019.cpp)
   target_link_libraries(bt_tests PRIVATE zside_node bt_net)
   # The app layer (doc/app.md): the LayerTwo RPC the same with it, its reads, the phrase's flows, the shielded account,
   # the manifest.
