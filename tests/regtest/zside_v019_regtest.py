@@ -17,7 +17,8 @@ openapi_schema.
     zside_v019_regtest.py tail   # from the fresh-node step, on a running stack
     zside_v019_regtest.py down
 
-Theirs = $ZS_THEIRS (default $SKY/ext/thunder-orchard-0193/target/release/thunder_orchard_app). Local only.
+Theirs = $ZS_THEIRS (default $SKY/ext/thunder-orchard-0193/target/release/thunder_orchard_app); ours = $ZS_OURS (default
+build/chains/zside/thunder-orchard). Local only.
 """
 import json
 import os
@@ -32,6 +33,8 @@ import zside_regtest as base  # noqa: E402
 
 base.BIN["theirs"] = Path(os.environ.get("ZS_THEIRS", base.SKY / "ext/thunder-orchard-0193/target/release/thunder_orchard_app"))
 base.BIN["their_cli"] = base.BIN["theirs"].with_name("thunder_orchard_app_cli")
+if os.environ.get("ZS_OURS"):
+    base.BIN["ours"] = Path(os.environ["ZS_OURS"])
 log, THEIRS, OURS, NODES, same = base.log, base.THEIRS, base.OURS, base.NODES, base.same
 STATE, CHECKS, P = base.STATE, base.CHECKS, base.P
 RESULT = {}
